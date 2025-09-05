@@ -1575,8 +1575,17 @@ function Invoke-GitHound
     if($repos.nodes) { $nodes.AddRange(@($repos.nodes)) }
     if($repos.edges) { $edges.AddRange(@($repos.edges)) }
 
-    Write-Host "[*] Enumerating Organization Branches"
-    $branches = $repos | Git-HoundBranch -Session $Session
+    # Here is where we can avoid enumerating branches for all repositories.
+    # Git-HoundBranch is already expecting Repository objects we just need to filter
+    if ($Repositories.count -gt 0){
+        $filteredRepoNodes = $repos | Where-Object { $_.Properties.name -in $Repositories }
+        Write-Host "[*] Enumerating Branches for $($filteredRepoNodes.Count) filtered repositories"
+        $branches = $filteredRepoNodes | Git-HoundBranch -Session $Session
+    } else {
+        # Process all repositories
+        Write-Host "[*] Enumerating Organization Branches"
+        $branches = $repos | Git-HoundBranch -Session $Session
+    }
     if($branches.nodes) { $nodes.AddRange(@($branches.nodes)) }
     if($branches.edges) { $edges.AddRange(@($branches.edges)) }
 
@@ -1680,7 +1689,7 @@ function Invoke-OfflineGitHound
     # Here is where we can avoid enumerating branches for all repositories.
     # Git-HoundBranch is already expecting Repository objects we just need to filter
     if ($Repositories.count -gt 0){
-        $filteredRepoNodes = $repos.nodes | Where-Object { $_.Properties.name -in $Repositories }
+        $filteredRepoNodes = $repos | Where-Object { $_.Properties.name -in $Repositories }
         Write-Host "[*] Enumerating Branches for $($filteredRepoNodes.Count) filtered repositories"
         $branches = $filteredRepoNodes | Git-HoundBranch -Session $Session -Offline -DataDirectory $DataDirectory
     } else {
