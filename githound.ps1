@@ -1496,3 +1496,99 @@ function Invoke-GitHound
 
     #$payload | BHDataUploadJSON
 }
+
+function Invoke-OfflineGitHound
+{
+    [CmdletBinding()]
+    Param(
+        [Parameter(Position = 0, Mandatory = $true)]
+        [PSTypeName('GitHound.Session')]
+        $Session,
+        [Parameter(Mandatory = $false)]
+        [string]
+        $DataDirectory = "."
+    )
+
+    # Performs GitHound transforms on files offline; use a false session
+    # won't use it anyway.
+    $Offline = $true
+
+
+    $nodes = New-Object System.Collections.ArrayList
+    $edges = New-Object System.Collections.ArrayList
+    
+    $Global:GitHoundFunctionBundle = Get-GitHoundFunctionBundle
+
+    Write-Host "[*] Starting Git-Hound for $($Session.OrganizationName)"
+    $org = Git-HoundOrganization -Session $Session -Offline -DataDirectory $DataDirectory
+    $nodes.Add($org) | Out-Null
+
+    Write-Host "[*] Enumerating Organization Users"
+    $users = $org | Git-HoundUser -Session $Session -Offline -DataDirectory $DataDirectory
+    if($users) { $nodes.AddRange(@($users)) }
+
+    Write-Host "[*] Enumerating Organization Teams"
+    $teams = $org | Git-HoundTeam -Session $Session -Offline -DataDirectory $DataDirectory
+    if($teams.nodes) { $nodes.AddRange(@($teams.nodes)) }
+    if($teams.edges) { $edges.AddRange(@($teams.edges)) }
+
+    Write-Host "[*] Enumerating Organization Repositories"
+    $repos = $org | Git-HoundRepository -Session $Session -Offline -DataDirectory $DataDirectory
+    if($repos.nodes) { $nodes.AddRange(@($repos.nodes)) }
+    if($repos.edges) { $edges.AddRange(@($repos.edges)) }
+
+    Write-Host "[*] Enumerating Organization Branches"
+    $branches = $repos | Git-HoundBranch -Session $Session -Offline -DataDirectory $DataDirectory
+    if($branches.nodes) { $nodes.AddRange(@($branches.nodes)) }
+    if($branches.edges) { $edges.AddRange(@($branches.edges)) }
+
+    Write-Host "[*] Enumerating Team Roles"
+    $teamroles = $org | Git-HoundTeamRole -Session $Session -Offline -DataDirectory $DataDirectory
+    if($teamroles.nodes) { $nodes.AddRange(@($teamroles.nodes)) }
+    if($teamroles.edges) { $edges.AddRange(@($teamroles.edges)) }
+
+    Write-Host "[*] Enumerating Organization Roles" -Offline -DataDirectory $DataDirectory
+    $orgroles = $org | Git-HoundOrganizationRole -Session $Session
+    if($orgroles.nodes) { $nodes.AddRange(@($orgroles.nodes)) }
+    if($orgroles.edges) { $edges.AddRange(@($orgroles.edges)) }
+
+    Write-Host "[*] Enumerating Repository Roles" -Offline -DataDirectory $DataDirectory
+    $reporoles = $org | Git-HoundRepositoryRole -Session $Session
+    if($reporoles.nodes) { $nodes.AddRange(@($reporoles.nodes)) }
+    if($reporoles.edges) { $edges.AddRange(@($reporoles.edges)) }
+    
+    Write-Host "[*] Enumerating Secret Scanning Alerts" -Offline -DataDirectory $DataDirectory
+    $secretalerts = $org | Git-HoundSecretScanningAlert -Session $Session
+    if($secretalerts.nodes) { $nodes.AddRange(@($secretalerts.nodes)) }
+    if($secretalerts.edges) { $edges.AddRange(@($secretalerts.edges)) }
+
+    #Write-Host "[*] Enumerating App Installations"
+    #$appInstallations = $org | Git-HoundAppInstallation -Session $Session
+    #if($appInstallations.nodes) { $nodes.AddRange(@($appInstallations.nodes)) }
+    #if($appInstallations.edges) { $edges.AddRange(@($appInstallations.edges)) }
+
+    Write-Host "[*] Converting to OpenGraph JSON Payload"
+    $payload = [PSCustomObject]@{
+        metadata = [PSCustomObject]@{
+            source_kind = "GHBase"
+        }
+        graph = [PSCustomObject]@{
+            nodes = $nodes.ToArray()
+            edges = $edges.ToArray()
+        }
+    } | ConvertTo-Json -Depth 10 | Out-File -FilePath "./githound_$($org.id).json"
+
+    Write-Host "[*] Enumerating SAML Identity Provider"
+    $samlEdges = New-Object System.Collections.ArrayList
+    $saml = Git-HoundGraphQlSamlProvider -Session $Session -Offline -DataDirectory $DataDirectory
+    if($saml) { $samlEdges.AddRange(@($saml)) }
+
+    $payload = [PSCustomObject]@{
+        graph = [PSCustomObject]@{
+            nodes = @()
+            edges = $samlEdges.ToArray()
+        }
+    } | ConvertTo-Json -Depth 10 | Out-File -FilePath "./githound_saml_$($org.id).json"
+
+    #$payload | BHDataUploadJSON
+}
