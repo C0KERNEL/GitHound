@@ -385,10 +385,35 @@ function Git-HoundOrganization
     Param(
         [Parameter(Position = 0, Mandatory = $true)]
         [PSTypeName('GitHound.Session')]
-        $Session
+        $Session,
+
+        [Parameter(Mandatory = $false)]
+        [switch]
+        $Offline,
+
+        [Parameter(Mandatory = $false)]
+        [string]
+        $DataDirectory = "."
     )
 
-    $org = Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Session.OrganizationName)"
+    if ($Offline) {
+        # offline behavior
+        $orgFilePath = Join-Path $DataDirectory "organization.json"
+        if (-not (Test-Path $orgFilePath)) {
+            throw "File not found: $orgFilePath. Expected when using -Offline switch."
+        }
+        try {
+            $org = Get-Content $orgFilePath -Raw | ConvertFrom-Json
+        }
+        catch {
+            throw "Failed to read or parse file: $orgFilePath. Error: $_"
+        }
+    }
+    else {
+        # interactive behavior
+        # https://docs.github.com/en/rest/orgs/orgs?apiVersion=2022-11-28#get-an-organization
+        $org = Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Session.OrganizationName)"
+    }
 
     $properties = [pscustomobject]@{
         login                                          = Normalize-Null $org.login
@@ -422,13 +447,39 @@ function Git-HoundTeam
 
         [Parameter(Position = 1, Mandatory = $true, ValueFromPipeline = $true)]
         [PSObject]
-        $Organization
+        $Organization,
+
+        [Parameter(Mandatory = $false)]
+        [switch]
+        $Offline,
+
+        [Parameter(Mandatory = $false)]
+        [string]
+        $DataDirectory = "."
     )
 
     $nodes = New-Object System.Collections.ArrayList
     $edges = New-Object System.Collections.ArrayList
+    if ($Offline) {
+        # offline behavior
+        $teamsFilePath = Join-Path $DataDirectory "teams.json"
+        if (-not (Test-Path $teamsFilePath)) {
+            throw "File not found: $teamsFilePath. Expected when using -Offline switch."
+        }
+        try {
+            $teams = Get-Content $teamsFilePath -Raw | ConvertFrom-Json
+        }
+        catch {
+            throw "Failed to read or parse file: $teamsFilePath. Error: $_"
+        }
+    }
+    else {
+        # interactive behavior
+        # https://docs.github.com/en/rest/teams/teams?apiVersion=2022-11-28#list-teams
+        $teams = Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Session.OrganizationName)/teams"
+    }
 
-    foreach($team in (Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Session.OrganizationName)/teams"))
+    foreach($team in $teams)
     {
         $properties = [pscustomobject]@{
             id                = Normalize-Null $team.id
@@ -466,50 +517,107 @@ function Git-HoundUser
 
         [Parameter(Position = 1, Mandatory = $true, ValueFromPipeline = $true)]
         [PSObject]
-        $Organization
+        $Organization,
+
+        [Parameter(Mandatory = $false)]
+        [switch]
+        $Offline,
+
+        [Parameter(Mandatory = $false)]
+        [string]
+        $DataDirectory = "."
     )
 
     $nodes = New-Object System.Collections.ArrayList
 
-
-    Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Organization.Properties.login)/members" | ForEach-Object -Parallel {
-        
-        $nodes = $using:nodes
-        $Session = $using:Session
-        $Organization = $using:Organization
-        $functionBundle = $using:GitHoundFunctionBundle
-        foreach($funcName in $functionBundle.Keys) {
-            Set-Item -Path "function:$funcName" -Value ([scriptblock]::Create($functionBundle[$funcName]))
+    if ($Offline) {
+        # offline behavior
+        $membersFilePath = Join-Path $DataDirectory "members_basic.json"
+        if (-not (Test-Path $membersFilePath)) {
+            throw "File not found: $membersFilePath. Expected when using -Offline switch."
         }
-        
-
-        $user = $_
-        Write-Verbose "Fetching user details for $($user.login)"
         try {
-            $user_details = Invoke-GithubRestMethod -Session $Session -Path "user/$($user.id)"
-        } catch {
-            Write-Verbose "User $($user.login) could not be found via api"
-            continue
+            $members = Get-Content $membersFilePath -Raw | ConvertFrom-Json
         }
-
-        $properties = @{
-            id                  = Normalize-Null $user.id
-            node_id             = Normalize-Null $user.node_id
-            organization_name   = Normalize-Null $Organization.properties.login
-            organization_id     = Normalize-Null $Organization.properties.node_id
-            login               = Normalize-Null $user.login
-            name                = Normalize-Null $user.login
-            full_name           = Normalize-Null $user_details.name
-            company             = Normalize-Null $user_details.company
-            email               = Normalize-Null $user_details.email
-            twitter_username    = Normalize-Null $user_details.twitter_username
-            type                = Normalize-Null $user.type
-            site_admin          = Normalize-Null $user.site_admin
+        catch {
+            throw "Failed to read or parse file: $membersFilePath. Error: $_"
         }
-        
-        $null = $nodes.Add((New-GitHoundNode -Id $user.node_id -Kind 'GHUser' -Properties $properties))
-    } -ThrottleLimit 25
+        # Process members sequentially in offline mode
+        foreach ($user in $members) {
+            Write-Verbose "Processing cached user details for $($user.login)"
+            # Try to read corresponding user details file from users/ subdirectory
+            $userDetailsFilePath = Join-Path $DataDirectory "users/user_$($user.login).json"
+            $user_details = $null
+            
+            if (Test-Path $userDetailsFilePath) {
+                try {
+                    $user_details = Get-Content $userDetailsFilePath -Raw | ConvertFrom-Json
+                }
+                catch {
+                    Write-Verbose "Failed to read user details for $($user.login): $_"
+                }
+            }
+            else {
+                Write-Verbose "User details file not found for $($user.login): $userDetailsFilePath"
+            }
+            
+            $properties = @{
+                id                  = Normalize-Null $user.id
+                node_id             = Normalize-Null $user.node_id
+                organization_name   = Normalize-Null $Organization.properties.login
+                organization_id     = Normalize-Null $Organization.properties.node_id
+                login               = Normalize-Null $user.login
+                name                = Normalize-Null $user.login
+                full_name           = Normalize-Null $user_details.name
+                company             = Normalize-Null $user_details.company
+                email               = Normalize-Null $user_details.email
+                twitter_username    = Normalize-Null $user_details.twitter_username
+                type                = Normalize-Null $user.type
+                site_admin          = Normalize-Null $user.site_admin
+            }
+            
+            $null = $nodes.Add((New-GitHoundNode -Id $user.node_id -Kind 'GHUser' -Properties $properties))
+        }
+    }
+    else {
+        Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Organization.Properties.login)/members" | ForEach-Object -Parallel {
+            
+            $nodes = $using:nodes
+            $Session = $using:Session
+            $Organization = $using:Organization
+            $functionBundle = $using:GitHoundFunctionBundle
+            foreach($funcName in $functionBundle.Keys) {
+                Set-Item -Path "function:$funcName" -Value ([scriptblock]::Create($functionBundle[$funcName]))
+            }
+            
 
+            $user = $_
+            Write-Verbose "Fetching user details for $($user.login)"
+            try {
+                $user_details = Invoke-GithubRestMethod -Session $Session -Path "user/$($user.id)"
+            } catch {
+                Write-Verbose "User $($user.login) could not be found via api"
+                continue
+            }
+
+            $properties = @{
+                id                  = Normalize-Null $user.id
+                node_id             = Normalize-Null $user.node_id
+                organization_name   = Normalize-Null $Organization.properties.login
+                organization_id     = Normalize-Null $Organization.properties.node_id
+                login               = Normalize-Null $user.login
+                name                = Normalize-Null $user.login
+                full_name           = Normalize-Null $user_details.name
+                company             = Normalize-Null $user_details.company
+                email               = Normalize-Null $user_details.email
+                twitter_username    = Normalize-Null $user_details.twitter_username
+                type                = Normalize-Null $user.type
+                site_admin          = Normalize-Null $user.site_admin
+            }
+            
+            $null = $nodes.Add((New-GitHoundNode -Id $user.node_id -Kind 'GHUser' -Properties $properties))
+        } -ThrottleLimit 25
+    }
     Write-Output $nodes
 }
 
@@ -522,13 +630,39 @@ function Git-HoundRepository
 
         [Parameter(Position = 1, Mandatory = $true, ValueFromPipeline = $true)]
         [PSObject]
-        $Organization
+        $Organization,
+
+        [Parameter(Mandatory = $false)]
+        [switch]
+        $Offline,
+
+        [Parameter(Mandatory = $false)]
+        [string]
+        $DataDirectory = "."
     )
 
     $nodes = New-Object System.Collections.ArrayList
     $edges = New-Object System.Collections.ArrayList
 
-    foreach($repo in (Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Organization.Properties.login)/repos"))
+    if ($Offline) {
+        # offline behavior
+        $reposFilePath = Join-Path $DataDirectory "repositories.json"
+        if (-not (Test-Path $reposFilePath)) {
+            throw "File not found: $reposFilePath. Expected when using -Offline switch."
+        }
+        try {
+            $repos = Get-Content $reposFilePath -Raw | ConvertFrom-Json
+        }
+        catch {
+            throw "Failed to read or parse file: $reposFilePath. Error: $_"
+        }
+    }
+    else {
+        # interactive behavior
+        $repos = Invoke-GithubRestMethod -Session $Session -Path "orgs/$($Organization.Properties.login)/repos"
+    }
+
+    foreach($repo in $repos)
     {
         $properties = @{
             id                          = Normalize-Null $repo.id
@@ -589,7 +723,7 @@ function Git-HoundBranch
         $edges = New-Object System.Collections.ArrayList
 
     }
-
+## this is where we need to filter for one repository or an array of repos
     process
     {
         $Repository.nodes | ForEach-Object -Parallel {
@@ -1504,9 +1638,15 @@ function Invoke-OfflineGitHound
         [Parameter(Position = 0, Mandatory = $true)]
         [PSTypeName('GitHound.Session')]
         $Session,
+
         [Parameter(Mandatory = $false)]
         [string]
-        $DataDirectory = "."
+        $DataDirectory = ".",
+
+        [Parameter(Mandatory = $false)]
+        [string[]]
+        $Repositories = @()
+
     )
 
     # Performs GitHound transforms on files offline; use a false session
@@ -1537,8 +1677,17 @@ function Invoke-OfflineGitHound
     if($repos.nodes) { $nodes.AddRange(@($repos.nodes)) }
     if($repos.edges) { $edges.AddRange(@($repos.edges)) }
 
-    Write-Host "[*] Enumerating Organization Branches"
-    $branches = $repos | Git-HoundBranch -Session $Session -Offline -DataDirectory $DataDirectory
+    # Here is where we can avoid enumerating branches for all repositories.
+    # Git-HoundBranch is already expecting Repository objects we just need to filter
+    if ($Repositories.count -gt 0){
+        $filteredRepoNodes = $repos.nodes | Where-Object { $_.Properties.name -in $Repositories }
+        Write-Host "[*] Enumerating Branches for $($filteredRepoNodes.Count) filtered repositories"
+        $branches = $filteredRepoNodes | Git-HoundBranch -Session $Session -Offline -DataDirectory $DataDirectory
+    } else {
+        # Process all repositories
+        Write-Host "[*] Enumerating Organization Branches"
+        $branches = $repos.nodes | Git-HoundBranch -Session $Session -Offline -DataDirectory $DataDirectory
+    }
     if($branches.nodes) { $nodes.AddRange(@($branches.nodes)) }
     if($branches.edges) { $edges.AddRange(@($branches.edges)) }
 
